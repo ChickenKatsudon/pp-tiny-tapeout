@@ -52,7 +52,8 @@ module tb ();
   );
 
   // A stand-in for the low-pass filter on the board: count the 1s on the
-  // audio pin over each 256 clocks. level goes 0..256, 128 = silence.
+  // audio pin over each 192 clocks (one audio sample of the chip: 3 voices x
+  // 64 clocks). level goes 0..192, 96 = silence.
   wire       audio = uio_out[7];
   reg  [8:0] count;
   reg  [7:0] phase;
@@ -65,8 +66,8 @@ module tb ();
       level <= 0;
       level_valid <= 0;
     end else begin
-      phase <= phase + 1;
-      if (phase == 8'd255) begin
+      phase <= (phase == 8'd191) ? 8'd0 : phase + 8'd1;
+      if (phase == 8'd191) begin
         level <= count + {8'd0, audio};
         level_valid <= 1;
         count <= 0;

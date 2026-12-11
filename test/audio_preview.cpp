@@ -26,12 +26,21 @@ int main(int argc, char** argv) {
   std::vector<double> out;
   size_t ei = 0;
   uint64_t total = (uint64_t)(seconds * CLK);
-  double acc = 0; int n = 0; double next = CLK / SR;
+  // Average the 1-bit output over each chip sample (192 clocks = 3 voices x 64),
+  // like the board's low-pass filter, then resample to 44.1 kHz.
+  const int WIN = 192;
+  std::vector<double> chip;
+  double acc = 0; int n = 0;
   for (uint64_t cyc = 0; cyc < total; cyc++) {
     while (ei < evs.size() && evs[ei].t * CLK <= cyc) { t->ui_in = evs[ei].ui; t->uio_in = evs[ei].uio; ei++; }
     t->clk = 0; t->eval(); t->clk = 1; t->eval();
     acc += (t->uio_out >> 7) & 1; n++;
-    if (cyc + 1 >= next) { out.push_back(acc / n - 0.5); acc = 0; n = 0; next += CLK / SR; }
+    if (n == WIN) { chip.push_back(acc / n - 0.5); acc = 0; n = 0; }
+  }
+  const double CHIP_SR = CLK / WIN;
+  for (double tt = 0; tt < (chip.size() - 1) / CHIP_SR; tt += 1 / SR) {
+    double pos = tt * CHIP_SR; size_t k = (size_t)pos; double f = pos - k;
+    out.push_back(chip[k] * (1 - f) + chip[k + 1] * f);
   }
   // gentle low-pass (like an RC filter) and DC removal, then 16-bit WAV
   std::vector<int16_t> pcm;

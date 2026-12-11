@@ -10,8 +10,8 @@ from cocotb.triggers import ClockCycles
 GL_TEST = os.environ.get("GATES") == "yes"
 
 CLK_NS = 100             # 10 MHz
-SAMPLE = 256             # tb.v measures the audio level every 256 clocks
-FS = 10e6 / SAMPLE       # 39062.5 Hz
+SAMPLE = 192             # tb.v measures the audio level every 192 clocks
+FS = 10e6 / SAMPLE       # 52083 Hz, the chip's sample rate
 NV = 3                   # voices (notes at once)
 # The chip reads the keys every 65536 clocks (6.6 ms). tb.v speeds this up to
 # every 2048 clocks in RTL simulation; the gate-level netlist runs at full speed.
@@ -105,7 +105,7 @@ class Piano:
         out = []
         for _ in range(n):
             await ClockCycles(self.dut.clk, SAMPLE)
-            out.append(int(self.dut.level.value) - 128)
+            out.append(int(self.dut.level.value) - 96)
         return out
 
 
@@ -178,7 +178,7 @@ async def test_all_keys(dut):
         await p.press(name)
         check_pitch(dut, await p.record(samples_for(name, 4)), name, 4)
         await p.release(name)
-        await p.wait_ms(200)  # let the note fade out
+        await p.wait_ms(400)  # let the note fade out
 
 
 @cocotb.test(skip=GL_TEST)
@@ -260,7 +260,7 @@ async def test_chord_and_voice_stealing(dut):
     chord = loudness(x)
     dut._log.info(f"one note {one:.1f}, chord {chord:.1f}")
     assert chord > one * 1.3, "a chord should be louder than one note"
-    assert max(abs(v) for v in x) <= 127, "mix must not overflow"
+    assert max(abs(v) for v in x) <= 96, "mix must not overflow"
     assert sorted(voice_notes(dut)) == [0, 4, 7], f"voices hold {voice_notes(dut)}"
 
     # Another key while the chord is held: B must still sound
