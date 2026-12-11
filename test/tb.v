@@ -27,8 +27,13 @@ module tb ();
   wire VGND = 1'b0;
 `endif
 
-  // Replace tt_um_example with your module name:
-  tt_um_example user_project (
+`ifdef GL_TEST
+  tt_um_chickenkatsudon_epiano user_project (
+`else
+  // Make RTL tests run faster: read the keys every 8 samples instead of 256,
+  // and run the envelopes (note fade) 4x faster.
+  tt_um_chickenkatsudon_epiano #(.KEY_TICK_SAMPLES(8), .ENV_TICK_SAMPLES(16)) user_project (
+`endif
 
       // Include power ports for the Gate Level test:
 `ifdef GL_TEST
@@ -45,5 +50,30 @@ module tb ();
       .clk    (clk),      // clock
       .rst_n  (rst_n)     // not reset
   );
+
+  // A stand-in for the low-pass filter on the board: count the 1s on the
+  // audio pin over each 256 clocks. level goes 0..256, 128 = silence.
+  wire       audio = uio_out[7];
+  reg  [8:0] count;
+  reg  [7:0] phase;
+  reg  [8:0] level;
+  reg        level_valid;
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      count <= 0;
+      phase <= 0;
+      level <= 0;
+      level_valid <= 0;
+    end else begin
+      phase <= phase + 1;
+      if (phase == 8'd255) begin
+        level <= count + {8'd0, audio};
+        level_valid <= 1;
+        count <= 0;
+      end else begin
+        count <= count + {8'd0, audio};
+      end
+    end
+  end
 
 endmodule

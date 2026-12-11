@@ -1,8 +1,15 @@
 ![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
 
-# Tiny Tapeout Verilog Project Template
+# Electric Piano (Tiny Tapeout ttgf26g)
 
-- [Read the documentation for project](docs/info.md)
+A 4-voice electric piano chip: 12 keys, octave up/down buttons, a sustain pedal,
+and an FM "tine" sound that rings and fades. Audio comes out as a 1-bit PDM
+signal on uo[7] / uio[7].
+
+- [How it works, pin table and wiring guide](docs/info.md)
+- Tests: [test/test.py](test/test.py) (cocotb). Audio preview: [test/audio_preview.cpp](test/audio_preview.cpp)
+  simulates the chip with Verilator and records a WAV of a short piece
+  ([test/make_score.py](test/make_score.py)).
 
 ## What is Tiny Tapeout?
 
