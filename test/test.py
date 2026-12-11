@@ -58,6 +58,12 @@ class Piano:
         dut.rst_n.value = 1
         await ClockCycles(dut.clk, 2)
 
+    async def reset(self):
+        self.dut.rst_n.value = 0
+        await ClockCycles(self.dut.clk, 10)
+        self.dut.rst_n.value = 1
+        await ClockCycles(self.dut.clk, 2)
+
     def _drive(self):
         ui = uio = 0
         for k in self.held:
@@ -116,23 +122,33 @@ def loudness(x):
 
 def pitch(x):
     """Frequency from autocorrelation: find the delay at which the wave best
-    matches itself (the period), then refine it between samples. Works even
+    matches itself (one period), then look for the match k periods later and
+    divide by k, which makes the estimate k times more precise. Works even
     when the bright attack has strong overtones."""
     mean = sum(x) / len(x)
     x = [v - mean for v in x]
     n = len(x)
-    max_lag = n // 3
+    max_lag = n // 2
+
     def corr(lag):
         return sum(x[i] * x[i + lag] for i in range(n - max_lag - 1))
+
+    def peak_near(lag):
+        """Refine a correlation peak between samples."""
+        a, b, c = corr(lag - 1), corr(lag), corr(lag + 1)
+        d = a - 2 * b + c
+        return lag + (0.5 * (a - c) / d if d != 0 else 0.0)
+
     r = [corr(lag) for lag in range(max_lag + 2)]
     assert r[0] > 0, "no tone found"
     # first peak that is nearly as high as the best one (avoids octave errors)
     best = max(r[8:max_lag])
-    lag = next(L for L in range(8, max_lag + 1)
-               if r[L] >= 0.9 * best and r[L] >= r[L - 1] and r[L] >= r[L + 1])
-    a, b, c = r[lag - 1], r[lag], r[lag + 1]
-    shift = 0.5 * (a - c) / (a - 2 * b + c) if (a - 2 * b + c) != 0 else 0.0
-    return FS / (lag + shift)
+    p0 = next(L for L in range(8, max_lag + 1)
+              if r[L] >= 0.8 * best and r[L] >= r[L - 1] and r[L] >= r[L + 1])
+    k = max_lag // p0
+    guess = int(round(k * peak_near(p0)))
+    lag = max(range(guess - 2, min(guess + 3, max_lag + 1)), key=lambda L: r[L])
+    return FS / (peak_near(lag) / k)
 
 
 def check_pitch(dut, x, name, octave, tol=0.01):
@@ -142,7 +158,7 @@ def check_pitch(dut, x, name, octave, tol=0.01):
     assert abs(hz - want) / want < tol, f"{name}{octave}: {hz:.1f} Hz vs {want:.1f} Hz"
 
 
-def samples_for(name, octave, periods=8):
+def samples_for(name, octave, periods=14):
     return int(periods * FS / freq(name, octave)) + 20
 
 
@@ -178,7 +194,7 @@ async def test_all_keys(dut):
         await p.press(name)
         check_pitch(dut, await p.record(samples_for(name, 4)), name, 4)
         await p.release(name)
-        await p.wait_ms(400)  # let the note fade out
+        await p.reset()   # silence the fading note before measuring the next
 
 
 @cocotb.test(skip=GL_TEST)
