@@ -10,11 +10,12 @@ from cocotb.triggers import ClockCycles
 GL_TEST = os.environ.get("GATES") == "yes"
 
 CLK_NS = 100             # 10 MHz
-SAMPLE = 256             # clocks per audio sample
+SAMPLE = 256             # tb.v measures the audio level every 256 clocks
 FS = 10e6 / SAMPLE       # 39062.5 Hz
-# The chip reads the keys every 256 samples (6.6 ms). tb.v speeds this up to
-# every 8 samples in RTL simulation; the gate-level netlist runs at full speed.
-KEY_SCAN = (256 if GL_TEST else 8) * SAMPLE
+NV = 3                   # voices (notes at once)
+# The chip reads the keys every 65536 clocks (6.6 ms). tb.v speeds this up to
+# every 2048 clocks in RTL simulation; the gate-level netlist runs at full speed.
+KEY_SCAN = 65536 if GL_TEST else 2048
 # tb.v also makes notes fade 4x faster in RTL simulation.
 ENV_SPEED = 1 if GL_TEST else 4
 
@@ -236,31 +237,36 @@ async def test_decay_release_and_sustain(dut):
     assert loudness(await p.record(400)) < 2, "pedal up should stop the note"
 
 
+def voice_notes(dut):
+    """The note held by each voice (read from inside the chip)."""
+    return [(int(dut.user_project.vr[i].value) >> 34) & 0xF for i in range(NV)]
+
+
+def ringing_voices(dut):
+    return sum(1 for i in range(NV) if (int(dut.user_project.vr[i].value) >> 18) & 0xFFF)
+
+
 @cocotb.test(skip=GL_TEST)
 async def test_chord_and_voice_stealing(dut):
-    """Four keys sound together; a fifth key takes over a voice and plays."""
+    """Three keys sound together; a fourth key takes over a voice and plays."""
     p = Piano(dut)
     await p.start()
     await p.press("C")
     one = loudness(await p.record(400))
     await p.release("C")
     await p.wait_ms(150)
-    await p.press("C", "E", "G", "B")
+    await p.press("C", "E", "G")
     x = await p.record(400)
-    four = loudness(x)
-    dut._log.info(f"one note {one:.1f}, four notes {four:.1f}")
-    assert four > one * 1.5, "a chord should be louder than one note"
+    chord = loudness(x)
+    dut._log.info(f"one note {one:.1f}, chord {chord:.1f}")
+    assert chord > one * 1.3, "a chord should be louder than one note"
     assert max(abs(v) for v in x) <= 127, "mix must not overflow"
-    voices = [int(getattr(dut.user_project, f"vring{i}").value) for i in range(4)]
-    notes = sorted((v >> 34) & 0xF for v in voices)
-    assert notes == [0, 4, 7, 11], f"voices hold notes {notes}"
+    assert sorted(voice_notes(dut)) == [0, 4, 7], f"voices hold {voice_notes(dut)}"
 
-    # Fifth key while the chord is held: D must still sound
-    await p.press("D")
-    voices = [int(getattr(dut.user_project, f"vring{i}").value) for i in range(4)]
-    notes = [(v >> 34) & 0xF for v in voices]
-    assert 2 in notes, f"D should take over a voice, voices hold {notes}"
-    await p.release("C", "E", "G", "B", "D")
+    # Another key while the chord is held: B must still sound
+    await p.press("B")
+    assert 11 in voice_notes(dut), f"B should take over a voice: {voice_notes(dut)}"
+    await p.release("C", "E", "G", "B")
     await p.wait_ms(150)
     await p.press("D")
     check_pitch(dut, await p.record(samples_for("D", 4)), "D", 4)
@@ -274,6 +280,4 @@ async def test_repeated_key_reuses_voice(dut):
     for _ in range(3):
         await p.press("E")
         await p.release("E")
-    voices = [int(getattr(dut.user_project, f"vring{i}").value) for i in range(4)]
-    ringing = [v for v in voices if (v >> 18) & 0xFFF]
-    assert len(ringing) == 1, f"expected one ringing voice, got {len(ringing)}"
+    assert ringing_voices(dut) == 1, f"expected one ringing voice, got {ringing_voices(dut)}"

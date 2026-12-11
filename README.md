@@ -2,7 +2,7 @@
 
 # Electric Piano (Tiny Tapeout ttgf26g)
 
-A 4-voice electric piano chip: 12 keys, octave up/down buttons, a sustain pedal,
+A 3-voice electric piano chip: 12 keys, octave up/down buttons, a sustain pedal,
 and an FM "tine" sound that rings and fades. Audio comes out as a 1-bit PDM
 signal on uo[7] / uio[7].
 

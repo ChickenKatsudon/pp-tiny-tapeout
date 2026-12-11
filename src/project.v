@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Rithika
  * SPDX-License-Identifier: Apache-2.0
  *
- * Electric piano: a 4-voice polyphonic synthesizer.
+ * Electric piano: a 3-voice polyphonic synthesizer.
  *
  *   12 keys (one octave, C to B): ui[7:0] = C C# D D# E F F# G,
  *                                 uio[3:0] = G# A A# B.
@@ -15,27 +15,27 @@
  *   uo[6:0] show the current octave number on the 7-segment display.
  *
  * How the sound is made (10 MHz clock):
- *   - Every 256 clocks the chip makes one audio sample (39 kHz sample rate).
- *   - The 256 clocks are split into 4 slots of 64, one per voice. The four
- *     voices sit in a ring of registers that rotates by one every slot, so a
- *     single shared circuit computes all four voices one after another.
+ *   - Each voice gets a slot of 64 clocks; 3 slots (192 clocks) make one audio
+ *     sample (52 kHz sample rate). The voices sit in a ring of registers that
+ *     rotates by one every slot, so a single shared circuit (one sine table,
+ *     one small multiplier) computes all the voices one after another.
  *   - Each voice is a tiny FM synth (like the classic 80s digital electric
  *     pianos): a sine wave whose phase is bent by another sine wave. The
  *     bending is strong right after the key is hit (bright "tine" attack) and
  *     fades faster than the volume, so the note mellows as it rings.
  *   - The volume envelope jumps to full when a key is hit, decays slowly while
  *     the key (or the sustain pedal) is held, and quickly when it is let go.
- *   - The 4 voices are added and turned into a 1-bit stream by a sigma-delta
- *     modulator running at the full 10 MHz.
+ *   - Each voice's result is played during the next slot through a 1-bit
+ *     sigma-delta modulator running at the full 10 MHz, so the voices mix
+ *     together once the output is low-pass filtered.
  */
 
 `default_nettype none
 
 module tt_um_chickenkatsudon_epiano #(
-    // Samples between envelope steps (64 samples = 1.6 ms)
-    parameter ENV_TICK_SAMPLES = 64,
-    // Samples between key scans (256 samples = 6.6 ms, also debounces the keys)
-    parameter KEY_TICK_SAMPLES = 256
+    parameter NV = 3,               // number of voices (2, 3 or 4)
+    parameter ENV_TICK_LOG2 = 14,   // envelope step every 2^14 clocks (1.6 ms)
+    parameter KEY_TICK_LOG2 = 16    // key scan every 2^16 clocks (6.6 ms, debounces)
 ) (
     input  wire [7:0] ui_in,    // Dedicated inputs
     output wire [7:0] uo_out,   // Dedicated outputs
@@ -48,34 +48,31 @@ module tt_um_chickenkatsudon_epiano #(
 );
 
   // ---------------------------------------------------------------------------
-  // Timing: cyc counts the 256 clocks of one sample. slot = which voice,
-  // step = position inside the voice's 64 clocks.
+  // Timing. Each voice gets a slot of 64 clocks; NV slots make one sample.
   // ---------------------------------------------------------------------------
-  reg  [7:0] cyc;
-  wire [1:0] slot = cyc[7:6];
-  wire [5:0] step = cyc[5:0];
-  wire sample_end = (cyc == 8'd255);
+  reg  [15:0] tcnt;     // free-running clock counter
+  localparam [1:0] LAST_SLOT = NV[1:0] - 2'd1;
+  reg  [1:0]  slot;
+  wire [5:0]  step = tcnt[5:0];
+  wire slot_end   = (step == 6'd63);
+  wire sample_end = slot_end && (slot == LAST_SLOT);
 
-  reg [7:0] env_div;
-  reg [8:0] key_div;
-  reg       env_tick;   // high for one whole sample period
-  reg       key_tick;   // one clock pulse
+  reg env_arm, env_tick;  // env_tick is high for one whole sample period
+  wire key_tick = (tcnt[KEY_TICK_LOG2-1:0] == 0);
 
   always @(posedge clk) begin
     if (!rst_n) begin
-      cyc      <= 0;
-      env_div  <= 0;
-      key_div  <= 0;
+      tcnt     <= 0;
+      slot     <= 0;
+      env_arm  <= 0;
       env_tick <= 0;
-      key_tick <= 0;
     end else begin
-      cyc      <= cyc + 8'd1;
-      key_tick <= 0;
+      tcnt <= tcnt + 16'd1;
+      if (slot_end) slot <= (slot == LAST_SLOT) ? 2'd0 : slot + 2'd1;
+      if (tcnt[ENV_TICK_LOG2-1:0] == 0) env_arm <= 1;
       if (sample_end) begin
-        env_tick <= (env_div == ENV_TICK_SAMPLES - 1);
-        env_div  <= (env_div == ENV_TICK_SAMPLES - 1) ? 8'd0 : env_div + 8'd1;
-        key_tick <= (key_div == KEY_TICK_SAMPLES - 1);
-        key_div  <= (key_div == KEY_TICK_SAMPLES - 1) ? 9'd0 : key_div + 9'd1;
+        env_tick <= env_arm;
+        env_arm  <= 0;
       end
     end
   end
@@ -119,96 +116,95 @@ module tt_um_chickenkatsudon_epiano #(
 
   // ---------------------------------------------------------------------------
   // Voice ring: {note[3:0], octave[2:0], gate, env[11:0], phase[17:0]}
-  // vring0 is the voice being worked on (the "head").
+  // vr[0] is the voice being worked on (the "head"). At the end of its slot
+  // the ring turns by one and the head goes to the back, updated.
   // ---------------------------------------------------------------------------
   localparam VW = 38;
-  reg [VW-1:0] vring0, vring1, vring2, vring3;
+  reg [VW-1:0] vr [0:NV-1];
 
-  wire [3:0]  h_note  = vring0[37:34];
-  wire [2:0]  h_oct   = vring0[33:31];
-  wire        h_gate  = vring0[30];
-  wire [11:0] h_env   = vring0[29:18];
-  wire [17:0] h_phase = vring0[17:0];
+  wire [3:0]  h_note  = vr[0][37:34];
+  wire [2:0]  h_oct   = vr[0][33:31];
+  wire        h_gate  = vr[0][30];
+  wire [11:0] h_env   = vr[0][29:18];
+  wire [17:0] h_phase = vr[0][17:0];
 
   // ---------------------------------------------------------------------------
-  // Note-on handling. A new key press takes two sample periods:
-  //   1. "scan": look at all 4 voices as they pass, pick one (same note >
-  //      silent voice > round robin);
-  //   2. "assign": when that voice comes round again, start the note on it.
+  // Note-on: a new key press waits while the voices pass by the head.
+  //   1st round: take a voice already ringing the same note (re-strike it),
+  //   2nd round: take a silent voice,
+  //   then: take whatever voice comes next (steal it).
   // ---------------------------------------------------------------------------
-  reg       ev_busy, ev_assign;
+  reg       ev_busy;
   reg [3:0] ev_note;
   reg [2:0] ev_oct;
-  reg [1:0] cand;
-  reg [1:0] cand_prio;
-  reg [1:0] rr;
+  reg [3:0] ev_cnt;     // slots waited
 
   wire same_note = (h_note == ev_note) && (h_oct == ev_oct) && (h_env != 0);
   wire is_free   = (h_env == 0);
-  wire do_assign = ev_busy && ev_assign && (slot == cand) && (step == 6'd0);
+  wire round2    = (ev_cnt >= NV);
+  wire steal     = (ev_cnt >= 2 * NV);
+  wire do_assign = ev_busy && slot_end && (same_note || (round2 && is_free) || steal);
+
+  // (ev_note, ev_oct and ev_cnt need no reset: they are loaded before use)
+  always @(posedge clk) begin
+    if (!ev_busy && step == 6'd0) begin
+      ev_note <= new_note;
+      ev_oct  <= octave;
+      ev_cnt  <= 0;
+    end else if (ev_busy && slot_end) begin
+      ev_cnt <= ev_cnt + 4'd1;
+    end
+  end
 
   always @(posedge clk) begin
     if (!rst_n) begin
-      ev_busy   <= 0;
-      ev_assign <= 0;
-      ev_note   <= 0;
-      ev_oct    <= 0;
-      cand      <= 0;
-      cand_prio <= 0;
-      rr        <= 0;
-      key_done  <= 0;
+      ev_busy  <= 0;
+      key_done <= 0;
     end else begin
       key_done <= (key_done & key_s) | (do_assign ? (12'd1 << ev_note) : 12'd0);
       if (!ev_busy) begin
-        if (cyc == 8'd0 && pending != 0) begin
-          ev_busy   <= 1;
-          ev_assign <= 0;
-          ev_note   <= new_note;
-          ev_oct    <= octave;
-          cand_prio <= 0;
-        end
-      end else if (!ev_assign) begin
-        if (step == 6'd0) begin
-          if (same_note) begin
-            cand <= slot;  cand_prio <= 2'd3;
-          end else if (is_free && cand_prio < 2'd2) begin
-            cand <= slot;  cand_prio <= 2'd2;
-          end
-        end
-        if (sample_end) begin
-          ev_assign <= 1;
-          if (cand_prio == 0) begin
-            cand <= rr;
-            rr   <= rr + 2'd1;
-          end
-        end
-      end else if (sample_end) begin
+        if (step == 6'd0 && pending != 0) ev_busy <= 1;
+      end else if (do_assign) begin
         ev_busy <= 0;
       end
     end
   end
 
   // ---------------------------------------------------------------------------
-  // Head voice update (computed at step 0, written back when the ring rotates)
+  // Head voice update
   // ---------------------------------------------------------------------------
-  // Phase increments for octave 7 (C7..B7) at a 39062.5 Hz sample rate with an
-  // 18-bit phase. Lower octaves shift right.
+  // Phase increments for octave 7 (C7..B7) with an 18-bit phase at the sample
+  // rate 10 MHz / (64 * NV). Lower octaves shift right.
   reg [14:0] base_inc;
   always @(*) begin
-    case (h_note)
-      4'd0:  base_inc = 15'd14046;  // C
-      4'd1:  base_inc = 15'd14881;  // C#
-      4'd2:  base_inc = 15'd15766;  // D
-      4'd3:  base_inc = 15'd16704;  // D#
-      4'd4:  base_inc = 15'd17697;  // E
-      4'd5:  base_inc = 15'd18749;  // F
-      4'd6:  base_inc = 15'd19864;  // F#
-      4'd7:  base_inc = 15'd21045;  // G
-      4'd8:  base_inc = 15'd22297;  // G#
-      4'd9:  base_inc = 15'd23622;  // A
-      4'd10: base_inc = 15'd25027;  // A#
-      default: base_inc = 15'd26515;  // B
-    endcase
+    if (NV == 4) begin
+      case (h_note)
+        4'd0:  base_inc = 15'd14046;  4'd1:  base_inc = 15'd14881;  // C  C#
+        4'd2:  base_inc = 15'd15766;  4'd3:  base_inc = 15'd16704;  // D  D#
+        4'd4:  base_inc = 15'd17697;  4'd5:  base_inc = 15'd18749;  // E  F
+        4'd6:  base_inc = 15'd19864;  4'd7:  base_inc = 15'd21045;  // F# G
+        4'd8:  base_inc = 15'd22297;  4'd9:  base_inc = 15'd23622;  // G# A
+        4'd10: base_inc = 15'd25027;  default: base_inc = 15'd26515;  // A# B
+      endcase
+    end else if (NV == 3) begin
+      case (h_note)
+        4'd0:  base_inc = 15'd10534;  4'd1:  base_inc = 15'd11161;
+        4'd2:  base_inc = 15'd11825;  4'd3:  base_inc = 15'd12528;
+        4'd4:  base_inc = 15'd13273;  4'd5:  base_inc = 15'd14062;
+        4'd6:  base_inc = 15'd14898;  4'd7:  base_inc = 15'd15784;
+        4'd8:  base_inc = 15'd16722;  4'd9:  base_inc = 15'd17717;
+        4'd10: base_inc = 15'd18770;  default: base_inc = 15'd19886;
+      endcase
+    end else begin
+      case (h_note)
+        4'd0:  base_inc = 15'd7023;   4'd1:  base_inc = 15'd7441;
+        4'd2:  base_inc = 15'd7883;   4'd3:  base_inc = 15'd8352;
+        4'd4:  base_inc = 15'd8848;   4'd5:  base_inc = 15'd9375;
+        4'd6:  base_inc = 15'd9932;   4'd7:  base_inc = 15'd10523;
+        4'd8:  base_inc = 15'd11148;  4'd9:  base_inc = 15'd11811;
+        4'd10: base_inc = 15'd12513;  default: base_inc = 15'd13258;
+      endcase
+    end
   end
   wire [14:0] inc = base_inc >> (~h_oct);  // shift by 7 - octave
 
@@ -216,32 +212,26 @@ module tt_um_chickenkatsudon_epiano #(
   wire        hold      = h_gate | sus_s;
   wire [11:0] decay_amt = (hold ? {10'd0, h_env[11:10]} : {5'd0, h_env[11:5]}) + {11'd0, h_env != 0};
   wire [11:0] env_next  = env_tick ? h_env - decay_amt : h_env;
-
   wire        gate_next = h_gate & key_s[h_note];
+  wire [17:0] phase_next = h_phase + {3'd0, inc};
 
-  // The head voice is updated in place at step 0 and the ring rotates at
-  // step 63, so the math in between always sees the updated head.
+  // During reset the ring turns every clock and fills up with zeros, so the
+  // ring registers need no reset logic of their own.
+  integer v;
   always @(posedge clk) begin
-    if (!rst_n) begin
-      vring0 <= 0;
-      vring1 <= 0;
-      vring2 <= 0;
-      vring3 <= 0;
-    end else if (step == 6'd0) begin
-      if (do_assign)
-        vring0 <= {ev_note, ev_oct, 1'b1, 12'hFFF, h_phase + {3'd0, inc}};
+    if (!rst_n || slot_end) begin
+      for (v = 0; v < NV - 1; v = v + 1) vr[v] <= vr[v+1];
+      if (!rst_n)
+        vr[NV-1] <= 0;
+      else if (do_assign)
+        vr[NV-1] <= {ev_note, ev_oct, 1'b1, 12'hFFF, phase_next};
       else
-        vring0 <= {h_note, h_oct, gate_next, env_next, h_phase + {3'd0, inc}};
-    end else if (step == 6'd63) begin
-      vring0 <= vring1;
-      vring1 <= vring2;
-      vring2 <= vring3;
-      vring3 <= vring0;
+        vr[NV-1] <= {h_note, h_oct, gate_next, env_next, phase_next};
     end
   end
 
   // ---------------------------------------------------------------------------
-  // Shared math: sine table and a small shift-and-add multiplier
+  // Shared math: one sine table and a small shift-and-add multiplier
   // ---------------------------------------------------------------------------
   // Sine of an 8-bit angle as sign + 7-bit size (quarter wave stored).
   function [7:0] sine;  // {sign, magnitude[6:0]}
@@ -274,61 +264,65 @@ module tt_um_chickenkatsudon_epiano #(
 
   // Multiplier: P starts as {0, b}; each clock, if P[0] add a to the top half,
   // then shift right. After 8 clocks P = a * b.
-  reg [7:0]  mul_a;
-  reg [15:0] P;
-  reg        sgn;
-  wire [8:0] mul_sum = {1'b0, P[15:8]} + {1'b0, mul_a};
+  reg  [6:0]  mul_a;
+  reg  [15:0] P;
+  reg         sgn;
+  wire [8:0]  mul_sum  = {1'b0, P[15:8]} + {2'b0, mul_a};
   wire [15:0] mul_step = P[0] ? {mul_sum, P[7:1]} : {1'b0, P[15:1]};
 
-  // FM: phase bend = sine(phase) * depth >> 8, depth = (env * env) >> 8
-  wire [7:0]  ang      = h_phase[17:10];   // top 8 bits of the phase
-  wire [7:0]  mod_s    = sine(ang);
-  wire [7:0]  bend     = sgn ? -{1'b0, P[15:9]} : {1'b0, P[15:9]};
-  wire [7:0]  car_s    = sine(ang + bend);
-  wire [7:0]  e8       = h_env[11:4];      // top 8 bits of the envelope
+  // FM: bend = sine(phase) * depth / 256, with depth = env * env / 512
+  wire [7:0] ang   = h_phase[17:10];
+  wire [7:0] bend  = sgn ? -P[15:8] : P[15:8];
+  wire [7:0] sin_in = (step < 6'd15) ? ang : ang + bend;
+  wire [7:0] sin_out = sine(sin_in);
+  wire [7:0] e8    = h_env[11:4];
 
-  reg  signed [9:0] mix_acc;
-  reg  signed [9:0] mix;
+  // Each voice's output is held during the following slot; the sigma-delta
+  // stage plays the voices one after another (time-interleaved mixing).
+  reg       y_sgn;
+  reg [7:0] y_mag;
 
   always @(posedge clk) begin
     if (!rst_n) begin
-      mul_a   <= 0;
-      P       <= 0;
-      sgn     <= 0;
-      mix_acc <= 0;
-      mix     <= 0;
-    end else begin
+      y_sgn <= 0;
+      y_mag <= 0;
+    end else if (step == 6'd29) begin
+      y_sgn <= sgn;
+      y_mag <= P[15:8];
+    end
+  end
+
+  // (the multiplier registers need no reset: they are loaded before use)
+  always @(posedge clk) begin
+    begin
       case (step)
         6'd1: begin                       // depth = env * env
-          mul_a <= e8;
           P     <= {8'd0, e8};
         end
-        6'd10: begin                      // bend = sine(phase) * depth
-          mul_a <= {1'b0, mod_s[6:0]};
-          sgn   <= mod_s[7];
+        6'd2: begin
+          mul_a <= e8[7:1];               // (a 7-bit multiplier input: env / 2)
+          P     <= mul_step;
+        end
+        6'd11: begin                      // bend = sine(phase) * depth
+          mul_a <= sin_out[6:0];
+          sgn   <= sin_out[7];
           P     <= {8'd0, P[15:8]};
         end
-        6'd19: begin                      // out = sine(phase + bend) * env
-          mul_a <= {1'b0, car_s[6:0]};
-          sgn   <= car_s[7];
+        6'd20: begin                      // out = sine(phase + bend) * env
+          mul_a <= sin_out[6:0];
+          sgn   <= sin_out[7];
           P     <= {8'd0, e8};
-        end
-        6'd28: begin
-          mix_acc <= sgn ? mix_acc - {2'b00, P[15:8]} : mix_acc + {2'b00, P[15:8]};
         end
         default: P <= mul_step;
       endcase
-      if (sample_end) begin
-        mix     <= mix_acc;
-        mix_acc <= 0;
-      end
     end
   end
 
   // ---------------------------------------------------------------------------
-  // Sigma-delta modulator: 1-bit output whose average follows the mix
+  // Sigma-delta modulator: 1-bit output whose average follows the sound
   // ---------------------------------------------------------------------------
-  wire [9:0]  level = {~mix[9], mix[8:0]};  // signed -> offset binary
+  wire [9:0]  y4    = {y_mag, 2'b00};
+  wire [9:0]  level = y_sgn ? 10'd512 - y4 : 10'd512 + y4;
   reg  [9:0]  sd_acc;
   reg         pdm;
   wire [10:0] sd_sum = {1'b0, sd_acc} + {1'b0, level};
@@ -363,6 +357,6 @@ module tt_um_chickenkatsudon_epiano #(
   assign uio_oe  = 8'b1000_0000;
 
   // List all unused inputs to prevent warnings
-  wire _unused = &{ena, uio_in[7], 1'b0};
+  wire _unused = &{ena, uio_in[7], tcnt[15:6], 1'b0};
 
 endmodule

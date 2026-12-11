@@ -3,7 +3,7 @@ project:
   title:        "Electric Piano"      # Project title
   author:       "Rithika"      # Your name
   discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "4-voice electric piano: 12 keys, octave buttons, sustain pedal, FM tine sound with decay, 1-bit audio out"      # One line description of what your project does
+  description:  "3-voice electric piano: 12 keys, octave buttons, sustain pedal, FM tine sound with decay, 1-bit audio out"      # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     10000000       # Clock frequency in Hz (or 0 if not applicable)
 

@@ -46,9 +46,9 @@ def play(notes, beats, bpm, gap=0.04, sustain=False):
     state["t"] = t + dur
 
 
-# Chords: Dm7 G7 Cmaj7 Am7, all inside one octave so they use 4 voices
-for chord in (["D4", "F4", "A4", "C4"], ["D4", "F4", "G4", "B4"],
-              ["C4", "E4", "G4", "B4"], ["C4", "E4", "G4", "A4"]):
+# Chords: Dm G C Am, each 3 notes inside one octave (the chip has 3 voices)
+for chord in (["D4", "F4", "A4"], ["D4", "G4", "B4"],
+              ["C4", "E4", "G4"], ["C4", "E4", "A4"]):
     play(chord, 1.5, 100)
     play(chord, 0.5, 100)
     play(chord, 2, 100)

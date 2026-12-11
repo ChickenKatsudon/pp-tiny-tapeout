@@ -30,9 +30,9 @@ module tb ();
 `ifdef GL_TEST
   tt_um_chickenkatsudon_epiano user_project (
 `else
-  // Make RTL tests run faster: read the keys every 8 samples instead of 256,
-  // and run the envelopes (note fade) 4x faster.
-  tt_um_chickenkatsudon_epiano #(.KEY_TICK_SAMPLES(8), .ENV_TICK_SAMPLES(16)) user_project (
+  // Make RTL tests run faster: read the keys every 2048 clocks instead of
+  // 65536, and run the envelopes (note fade) 4x faster.
+  tt_um_chickenkatsudon_epiano #(.KEY_TICK_LOG2(11), .ENV_TICK_LOG2(12)) user_project (
 `endif
 
       // Include power ports for the Gate Level test:

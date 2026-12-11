@@ -1,16 +1,16 @@
 ## How it works
 
-This is a small electric piano. It can play **4 notes at once** and has a soft,
+This is a small electric piano. It can play **3 notes at once** and has a soft,
 bell-like "tine" sound that rings out and fades, like the electric pianos of the
 70s and 80s.
 
 - **12 keys** cover one octave (C to B). Two buttons move the keyboard **up or
   down an octave** (octaves 1 to 7, shown on the 7-segment display), and a
   **sustain pedal** input keeps notes ringing after you let go.
-- Every 256 clock cycles (39 kHz) the chip makes one audio sample. Those 256
-  cycles are split into 4 slots, one per voice. The 4 voices sit in a ring of
-  registers that turns by one each slot, so one shared circuit (a sine table and
-  a small shift-and-add multiplier) computes all four voices in turn.
+- Every 192 clock cycles (52 kHz) the chip makes one audio sample. Those 192
+  cycles are split into 3 slots of 64, one per voice. The 3 voices sit in a ring
+  of registers that turns by one each slot, so one shared circuit (a sine table
+  and a small shift-and-add multiplier) computes all three voices in turn.
 - Each voice is a tiny **FM synthesizer**: a sine wave whose phase is bent by
   another sine wave of the same pitch. The bending is strong just after a key is
   hit (bright attack) and dies away faster than the volume, so the note mellows
@@ -18,10 +18,10 @@ bell-like "tine" sound that rings out and fades, like the electric pianos of the
 - The **volume envelope** jumps to full when a key is hit, fades slowly
   (about 1.7 s time constant) while the key or pedal is held, and fades quickly
   (about 50 ms) when you let go.
-- When all 4 voices are busy, a new key takes over a voice (round robin).
+- When all 3 voices are busy, a new key takes over one of them.
   Hitting a key that is still ringing re-strikes its own voice.
-- The 4 voices are added up and turned into a 1-bit **sigma-delta (PDM)** stream
-  at 10 MHz. Smoothing that stream with a resistor and capacitor gives the audio.
+- The voices are mixed by playing each one's output in turn during the next
+  slot, through a 1-bit **sigma-delta (PDM)** stage running at 10 MHz. Smoothing that stream with a resistor and capacitor gives the audio.
 - Keys and buttons are read every 6.6 ms, which also filters out button bounce.
 
 ## How to test
@@ -30,7 +30,7 @@ bell-like "tine" sound that rings out and fades, like the electric pianos of the
    board's MicroPython SDK) and set the clock to **10 MHz**. Reset it.
 2. The 7-segment display shows **4** (the starting octave).
 3. Flip one of the 8 input switches (C to G) on: you hear that note. Flip a few on
-   together to play a chord (up to 4 notes).
+   together to play a chord (up to 3 notes).
 4. Press OCTAVE_UP / OCTAVE_DOWN to change octave; the display follows.
 5. Hold SUSTAIN while releasing keys and the notes keep ringing.
 
